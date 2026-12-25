@@ -1,0 +1,126 @@
+# ============================================================
+# Get-Icon 1.0.0 for TOS 7 (#1088)
+# - Upstream: https://github.com/Newterry/get-icon
+#   (MIT, see upstream-LICENSE.txt; GitHub repo license
+#   field says MIT, LICENSE text itself settles it:
+#   1,065 B, sha256
+#   114794a196272d355c23a49e1744f40e54b84042f42035770ab2f1fca9d3a433,
+#   the canonical MIT text. The /license API endpoint
+#   returns spdx_id null for this repo, so the file text is
+#   the authority. No carve-out, no commercial licence.)
+#   Image definition is the upstream repo itself
+#   (Dockerfile, built by .github/workflows/docker-publish.yml
+#   `docker` job for linux/amd64,linux/arm64; push to
+#   docker.io/newterry/get-icon -- this is the official
+#   image, not a third-party mirror. Note: the repo has no
+#   git tags and no GitHub releases, so the exact push event
+#   for Hub tag 1.0.0 cannot be reconstructed; the namespace
+#   newterry is the repo owner Newterry, and the image
+#   config labels (source = upstream repo, licenses = MIT)
+#   and history match the Dockerfile.)
+# - Image: newterry/get-icon:1.0.0 on Docker Hub.
+#   Measured via the Hub + registry APIs on 2026-12-26:
+#   amd64 68,461,647 B
+#   sha256:25f837d2f82a04953e20e5033eb8b93449f777844dad4524b4edb02ca9c75449,
+#   arm64 69,400,013 B
+#   sha256:a0fa884a2c8368e638e3202f996e23115b83e93235ff766af50a335f7825a332;
+#   manifest index sha256:b79ad62e3e002baaef5ca21991ef9e02a9d9bf01f62bf750026aa83b45c6b1de.
+#   The version tag 1.0.0 is pinned; latest is prohibited.
+#   package.json and backend/package.json both say 1.0.0;
+#   the Hub tag was pushed 2026-09-15, right after the repo
+#   push -- no DRIFT. Repo created 2026-09-15, 4 stars,
+#   0 forks; 1.0.0 is the first release.
+# - License: MIT.
+# - Single container, ONE published port: Web UI + REST API
+#   on 3080 inside, 19702 on the NAS (the x-app-meta web
+#   port). Plain HTTP, no TLS. The server listens on
+#   0.0.0.0:3080 by default (server.ts: PORT ?? 3080,
+#   HOST ?? 0.0.0.0).
+# - Non-root: the image declares USER node (uid 1000, gid
+#   1000; node:20-alpine creates the node user with
+#   addgroup -g 1000 / adduser -u 1000), so this package
+#   repeats user "1000:1000" (verify wants user: explicit).
+#   No entrypoint wrapper is needed: the stock
+#   docker-entrypoint.sh + CMD ["npm", "start"] runs
+#   `node dist/server.js` directly. There is no first-run
+#   config file, no first-run password, no first-run secret
+#   of any kind.
+# - NO volumes at all (precedent: adminer, avalanche,
+#   biblioreads, bonjourr, dejavu ship compose files with
+#   no volumes section). The app has no database and writes
+#   no persistent data (README: "no database, no persistent
+#   data, no volume needed; cache is in memory, cleared on
+#   restart"). The cache is a pure in-memory LRU (1 hour,
+#   cache.ts MemoryCache; sharp.cache files: 0). No
+#   writeFile/mkdir/createWriteStream/fs.* use exists in
+#   cache.ts, image-service.ts or http.ts. Because there is
+#   no appdata folder at all, the D18 failure mode (review
+#   lab appdata root-owned) cannot occur, so there is no
+#   live-dir fallback design -- which also avoids the F2/F8
+#   pattern that live-dir fallbacks drew in Tile38 -2,
+#   Pluton -2 and GOFF -3.
+# - Auth (S4): there is NONE. README, routes.ts, server.ts
+#   and security.ts contain no auth/login/password/token
+#   anywhere (grep-verified). Every endpoint is open, so
+#   the .lang and Remarks disclose "No login: anyone who
+#   can reach port 19702 can use it. Keep it on a trusted
+#   LAN only, never expose it directly to the internet."
+#   (same disclosure shape as open-web-calendar #585).
+# - Telemetry (C8): no telemetry, no analytics, no update
+#   checks. What the server contacts is the website URL
+#   the user enters (its HTML, web app manifest and icon
+#   files) and, only when no icon of the site itself is
+#   found, the Google favicon service
+#   (www.google.com/s2/favicons). SSRF protection
+#   (security.ts) rejects loopback/private/link-local/CGNAT/
+#   multicast/reserved addresses, pins the connection to
+#   the verified IP and re-checks on every redirect.
+#   ALLOW_DNS_FAKE_IP stays at its upstream default false.
+# - Healthcheck: the image ships one (node fetch of
+#   /api/health, interval 30s, timeout 5s, start-period
+#   10s, retries 3), and the compose repeats the identical
+#   probe so verify sees a real healthcheck key with a
+#   real probe. Not a --version probe. The 10s start-period
+#   is the image's own value; the boot check measures the
+#   real first-start time and the start-period is extended
+#   here (compose-side override) if 10s proves too short.
+# - HOME: the image config sets no HOME env var. /home/node
+#   exists in the image and is owned by the node user.
+#   npm start is expected to fall back to os.homedir()
+#   (/etc/passwd -> /home/node), but that is UNMEASURED:
+#   boot-check Phase D runs with HOME unset (close to the
+#   TOS default) and, if npm start fails there, the fix is
+#   to add HOME=/home/node to the environment below.
+# - read_only is NOT set (not a TOS package requirement;
+#   the app writes nothing to disk, but npm startup
+#   behaviour is measured by the boot check first).
+# ============================================================
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: newterry/get-icon:1.0.0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    user: "1000:1000"
+    environment:
+      - TZ=UTC
+      - PORT=3080
+    ports:
+      - "19702:3080"
+    # No entrypoint/command override: the image default
+    # (docker-entrypoint.sh + CMD ["npm", "start"]) is used
+    # as-is. No volumes: the app keeps nothing on disk.
+    # Healthcheck: identical to the image's own probe
+    # (node fetch of /api/health).
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3080/api/health').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+x-app-meta:
+  web:
+    port: 19702
+    protocol: http
